@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Concox GPS Packet Decoder</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--text:#172033;--muted:#64748b;--line:#dbe2ea;--accent:#2563eb;--ok:#15803d;--bad:#b91c1c;--warn:#b45309}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);font-family:Segoe UI,Arial,sans-serif;color:var(--text)}
+header{background:#111827;color:white;padding:18px 24px} header h1{margin:0 0 4px;font-size:22px} header p{margin:0;color:#cbd5e1;font-size:13px}
+main{max-width:1500px;margin:20px auto;padding:0 16px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 2px 8px #00000008}
+textarea{width:100%;min-height:145px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:12px;font-family:Consolas,monospace;font-size:13px}
+button,.filelabel{border:0;border-radius:7px;padding:9px 14px;background:var(--accent);color:white;cursor:pointer;font-weight:600;margin:8px 6px 0 0;display:inline-block}
+button.secondary{background:#475569} button.danger{background:#dc2626}
+input[type=file]{display:none}
+.stats{display:flex;gap:10px;flex-wrap:wrap}.stat{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:#fafafa;min-width:125px}.stat b{display:block;font-size:18px}.stat span{font-size:11px;color:var(--muted)}
+.tablewrap{overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap}th{position:sticky;top:0;background:#eef2f7;z-index:1;text-align:left}th,td{padding:8px;border-bottom:1px solid var(--line)}tr:hover{background:#f8fafc}.clickrow{cursor:pointer}
+.badge{padding:3px 7px;border-radius:12px;font-size:11px;font-weight:700}.ok{background:#dcfce7;color:var(--ok)}.bad{background:#fee2e2;color:var(--bad)}.warn{background:#fef3c7;color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.kv{border:1px solid var(--line);border-radius:8px;padding:9px}.kv .k{font-size:11px;color:var(--muted)}.kv .v{font-weight:600;margin-top:3px;word-break:break-word}
+pre{background:#0f172a;color:#dbeafe;border-radius:8px;padding:12px;overflow:auto;font-size:12px}
+h2{font-size:16px;margin:0 0 12px}.small{font-size:12px;color:var(--muted)}.hidden{display:none}
+.fieldtable td:nth-child(1){font-weight:700;width:170px}.fieldtable td:nth-child(2){font-family:Consolas,monospace;width:170px}
+.tabs button{background:#e2e8f0;color:#0f172a}.tabs button.active{background:var(--accent);color:#fff}
+@media(max-width:800px){main{padding:0 8px}.card{padding:11px}}
+</style>
+</head>
+<body>
+<header>
+<h1>Concox GPS / AT4 Protocol Packet Decoder</h1>
+<p>Decodes Concox packets according to the supplied AT1/AT2/QBIT/AT3/AT4/AT5/AT6/LG protocol V2.8 document.</p>
+</header>
+<main>
+<div class="card">
+<h2>1. Input packet / packet stream</h2>
+<textarea id="input" placeholder="Paste hex packets here. Spaces, commas, newlines and log text are accepted.
+
+Example:
+78 78 26 22 1A 08 1A 13 32 0D C3 01 D8 B4 B6 08 62 16 E0 5B 15 1B 01 94 31 4F 2E 00 00 D7 01 00 00 05 4C BE E0 02 C3 84 EC 0D 0A"></textarea>
+<div>
+<button onclick="decodeInput()">Decode</button>
+<button class="secondary" onclick="loadSample()">Load sample</button>
+<button class="secondary" onclick="document.getElementById('file').click()">Load .txt/.log</button>
+<label class="filelabel secondary" for="file">Choose file</label><input id="file" type="file" accept=".txt,.log,.hex,.dat">
+<button class="danger" onclick="clearAll()">Clear</button>
+</div>
+<div class="small" style="margin-top:9px">The parser finds 78 78 and 79 79 frames inside a larger text/log stream. 78 78 uses a 1-byte length; 79 79 uses a 2-byte length. CRC is calculated exactly using the Concox CRC-ITU lookup-table method: initial FCS FFFF, table update, then bitwise complement. The CRC input is Packet Length through Information Serial Number.</div>
+</div>
+
+<div class="card">
+<h2>2. Analytics</h2>
+<div class="stats">
+<div class="stat"><b id="total">0</b><span>Packets</span></div>
+<div class="stat"><b id="gps">0</b><span>GPS packets</span></div>
+<div class="stat"><b id="alarm">0</b><span>Alarm packets</span></div>
+<div class="stat"><b id="heartbeat">0</b><span>Heartbeat</span></div>
+<div class="stat"><b id="login">0</b><span>Login</span></div>
+<div class="stat"><b id="crcok">0</b><span>CRC valid</span></div>
+<div class="stat"><b id="crcunknown">0</b><span>CRC not verified</span></div>
+</div>
+</div>
+
+<div class="card">
+<h2>3. Decoded packet table</h2>
+<div class="tablewrap">
+<table id="resultTable">
+<thead><tr>
+<th>#</th><th>Protocol</th><th>Length</th><th>Date / UTC</th><th>IMEI</th>
+<th>Latitude</th><th>Longitude</th><th>Google Map</th><th>Speed</th><th>Course</th><th>MCC</th><th>MNC</th>
+<th>LAC</th><th>Cell ID</th><th>ACC</th><th>Mode</th><th>Alarm</th><th>Serial</th><th>CRC</th>
+</tr></thead><tbody></tbody>
+</table></div>
+<div class="small" style="margin-top:8px">Click any row for byte offsets and protocol-field details.</div>
+</div>
+
+<div class="card">
+<h2>4. Selected packet details</h2>
+<div id="details" class="small">No packet selected.</div>
+</div>
+</main>
+
+<script>
+const PROTOCOLS={
+0x01:"Login",0x22:"GPS Location",0x28:"LBS Multiple Bases",0x23:"Heartbeat",
+0x26:"GPS Alarm",0x27:"GPS Multiple-Fence Alarm",0x19:"LBS Alarm",0x80:"Online Command",
+0x21:"Command Response",0x8A:"Time",0x94:"Information Transmission",0x2C:"WiFi",0x8D:"Recording"
+};
+const MODES={0:"Time interval",1:"Distance interval",2:"Inflection point",3:"ACC status",4:"Re-upload after static",
+5:"Network recovery last effective point",6:"Ephemeris/forced GPS",7:"Side key",8:"Power on",9:"Unused",
+10:"Static: update time",13:"Static",14:"GPS duplicate/static"};
+const ALARMS={0:"Normal",1:"SOS",2:"Power cut",3:"Vibration",4:"Enter fence",5:"Exit fence",6:"Overspeed",
+9:"Displacement",10:"Enter GPS dead zone",11:"Exit GPS dead zone",12:"Power on",13:"GPS first fix",
+14:"Low battery",15:"Low battery protection",16:"SIM change",17:"Power off",18:"Airplane mode",
+19:"Disassemble",20:"Door",21:"Low battery + shutdown",22:"Sound control",23:"Pseudo base station",
+24:"Open cover",25:"Internal low battery",32:"Sleep mode",36:"Insert charger",40:"Offline pre-alarm",50:"Pull"};
+
+function u16(b,i){return (b[i]<<8)|b[i+1]}
+function u24(b,i){return (b[i]<<16)|(b[i+1]<<8)|b[i+2]}
+function u32(b,i){return b[i]*16777216+b[i+1]*65536+b[i+2]*256+b[i+3]}
+function hex(b){return [...b].map(x=>x.toString(16).padStart(2,"0").toUpperCase()).join(" ")}
+function hex2(n){return "0x"+n.toString(16).padStart(2,"0").toUpperCase()}
+function bytesFromText(s){
+  const tokens=s.match(/[0-9A-Fa-f]{2}/g)||[];
+  return Uint8Array.from(tokens.map(x=>parseInt(x,16)));
+}
+// Concox CRC-ITU exactly as specified by the protocol appendix:
+//   U16 fcs = 0xffff;
+//   fcs = (fcs >> 8) ^ crctab16[(fcs ^ *pData) & 0xff];
+//   return ~fcs;
+// The CRC input is Packet Length through Information Serial Number.
+// IMPORTANT: Concox transmits the resulting CRC as two bytes in
+// normal network order, e.g. the sample packet ends with CRC 84 EC.
+const CRC_TABLE = (() => {
+  const t = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) ? ((c >>> 1) ^ 0x8408) : (c >>> 1);
+    }
+    t[i] = c & 0xFFFF;
+  }
+  return t;
+})();
+
+function crcKermit(data){
+  let fcs = 0xFFFF;
+  for (const x of data) {
+    fcs = ((fcs >>> 8) ^ CRC_TABLE[(fcs ^ x) & 0xFF]) & 0xFFFF;
+  }
+  return (~fcs) & 0xFFFF;
+}
+function parseDate(b,i){
+  if(i+5>=b.length)return "";
+  let yy=b[i], mo=b[i+1], d=b[i+2], h=b[i+3], m=b[i+4], s=b[i+5];
+  let year=2000+yy;
+  return `${year}-${String(mo).padStart(2,"0")}-${String(d).padStart(2,"0")} ${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")} UTC`;
+}
+/*function signedLatLon(raw, status, isLat){
+  let v=raw/1800000;
+  // Document defines bit2 as latitude N/S and bit3 as longitude E/W.
+  if(isLat && (status & 0x0400)) v=-v;
+  if(!isLat && (status & 0x0800)) v=-v;
+  return v;
+}*/
+function decodeConcoxLat(raw, status) {
+    let lat = raw / 1800000;
+
+    // Apply N/S direction from status only
+    let south = (status & 0x4000) !== 0;
+
+    return south ? -lat : lat;
+}
+
+function decodeConcoxLon(raw, status) {
+    let lon = raw / 1800000;
+
+    // Apply E/W direction from status only
+    let west = (status & 0x8000) !== 0;
+
+    return west ? -lon : lon;
+}
+function decodeFrame(b, startIndex=0){
+  const is79=b[0]===0x79&&b[1]===0x79;
+  const lenBytes=is79?2:1, len=is79?u16(b,2):b[2];
+  const pidx=2+lenBytes, proto=b[pidx];
+  const contentStart=pidx+1, serialPos=2+lenBytes+len-4;
+  const crcPos=serialPos+2;
+  let crcState="N/A", calc=null, supplied=null;
+  if(crcPos+1<b.length){
+    supplied=u16(b,crcPos); calc=crcKermit(b.slice(2,crcPos));
+    crcState=(calc===supplied)?"VALID":"INVALID";
+  }
+  let d={raw:b,proto,protocol:PROTOCOLS[proto]||("Unknown "+hex2(proto)),length:len,serial:null,crcState,calc,supplied,
+         datetime:"",imei:"",lat:"",lon:"",speed:"",course:"",mcc:"",mnc:"",lac:"",cell:"",acc:"",mode:"",alarm:"",fields:[]};
+  const add=(name,off,size,val,rawv)=>d.fields.push({name,offset:off,size,value:val,raw:rawv||hex(b.slice(off,off+size))});
+  add("Start bit",0,2,hex(b.slice(0,2))); add("Packet length",2,lenBytes,len,hex(b.slice(2,2+lenBytes)));
+  add("Protocol number",pidx,1,hex2(proto),hex(b.slice(pidx,pidx+1)));
+
+  if(proto===0x01){ // Login
+    if(contentStart+12<=b.length){
+      const id=u32(b,contentStart)+""; // handled below using packed BCD
+      let imei=""; for(let i=0;i<8;i++) imei+=String(b[contentStart+i]).padStart(2,"0");
+      imei=imei.replace(/^0/,"");
+      d.imei=imei; add("Terminal ID / IMEI",contentStart,8,imei);
+      add("Type identification",contentStart+8,2,hex(b.slice(contentStart+8,contentStart+10)));
+      add("Timezone / language",contentStart+10,2,hex(b.slice(contentStart+10,contentStart+12)));
+    }
+  } else if(proto===0x22 || proto===0x26 || proto===0x27){
+    let i=contentStart;
+    d.datetime=parseDate(b,i); add("Date / Time",i,6,d.datetime); i+=6;
+    let gpsInfo=b[i]; add("GPS info / satellites",i,1,hex2(gpsInfo),`GPS length ${(gpsInfo>>4)&15}, satellites ${gpsInfo&15}`); i++;
+    let latRaw=u32(b,i), latOff=i; i+=4;
+    let lonRaw=u32(b,i), lonOff=i; i+=4;
+    let sp=b[i++], status=u16(b,i); i+=2;
+    d.lat=decodeConcoxLat(latRaw,status,true).toFixed(6);
+    d.lon=decodeConcoxLon(lonRaw,status,false).toFixed(6); d.speed=sp+" km/h";
+    let course=status&0x03FF; d.course=course+"°";
+    add("Latitude",latOff,4,d.lat); add("Longitude",lonOff,4,d.lon); add("Speed",i-3,1,d.speed);
+    add("Course & status",i-2,2,d.course+"; status "+hex2(status));
+    const gpsPos=!!(status&0x1000), realtime=!(status&0x2000);
+    add("GPS status bits",i-2,2,`GPS ${gpsPos?"positioned":"not positioned"}, ${realtime?"real-time":"differential/re-upload"}`);
+    if(proto===0x22){
+      let mcc=u16(b,i); d.mcc=mcc; add("MCC",i,2,mcc); i+=2;
+      d.mnc=b[i]; add("MNC",i,1,d.mnc); i++;
+      d.lac=u16(b,i); add("LAC",i,2,d.lac); i+=2;
+      d.cell=u24(b,i); add("Cell ID",i,3,d.cell); i+=3;
+      d.acc=b[i]===1?"HIGH":"LOW"; add("ACC",i,1,d.acc); i++;
+      d.mode=MODES[b[i]]||hex2(b[i]); add("Data upload mode",i,1,d.mode); i++;
+      add("GPS real-time/re-upload",i,1,b[i]===0?"Real-time":"Re-upload"); i++;
+    } else {
+      const lbsLen=b[i]; add("LBS length",i,1,lbsLen); i++;
+      if(i+8<b.length){
+        d.mcc=u16(b,i); add("MCC",i,2,d.mcc); i+=2;
+        d.mnc=b[i]; add("MNC",i,1,d.mnc); i++;
+        d.lac=u16(b,i); add("LAC",i,2,d.lac); i+=2;
+        d.cell=u24(b,i); add("Cell ID",i,3,d.cell); i+=3;
+      }
+      add("Terminal information",i,1,hex2(b[i])); i++;
+      if(proto===0x26 || proto===0x27){
+        add("Voltage level",i,1,b[i]); i++;
+        add("GSM signal",i,1,b[i]); i++;
+        const alarmByte=u16(b,i); const alarmCode=alarmByte>>8;
+        d.alarm=ALARMS[alarmCode]||hex2(alarmCode);
+        add("Alarm / language",i,2,`${d.alarm}; language ${alarmByte&0xff===1?"Chinese":alarmByte&0xff===2?"English":"Platform/no reply"}`); i++;
+        if(proto===0x27){add("Fence number",i,1,b[i]===255?"Invalid":b[i]); i++;}
+      }
+    }
+  } else if(proto===0x23){
+    add("Terminal information",contentStart,1,hex2(b[contentStart]));
+    add("Voltage level",contentStart+1,2,(u16(b,contentStart+1)/100).toFixed(2)+" V"); 
+    add("GSM signal",contentStart+3,1,b[contentStart+3]);
+    add("Language / extended status",contentStart+4,2,hex(b.slice(contentStart+4,contentStart+6)));
+  } else if(proto===0x19){
+    let i=contentStart; d.mcc=u16(b,i); add("MCC",i,2,d.mcc); i+=2;
+    d.mnc=b[i]; add("MNC",i,1,d.mnc); i++; d.lac=u16(b,i); add("LAC",i,2,d.lac); i+=2;
+    d.cell=u24(b,i); add("Cell ID",i,3,d.cell); i++; add("Terminal information",i,1,hex2(b[i++])); 
+    add("Voltage level",i,1,b[i++]); add("GSM signal",i,1,b[i++]);
+    const a=u16(b,i), code=a>>8; d.alarm=ALARMS[code]||hex2(code); add("Alarm / language",i,2,d.alarm); i+=2;
+  } else if(proto===0x28 || proto===0x2C){
+    let i=contentStart; d.datetime=parseDate(b,i); add("Date / Time",i,6,d.datetime); i+=6;
+    d.mcc=u16(b,i); add("MCC",i,2,d.mcc); i+=2; d.mnc=b[i]; add("MNC",i,1,d.mnc); i++;
+    d.lac=u16(b,i); add("LAC",i,2,d.lac); i+=2; d.cell=u24(b,i); add("Cell ID",i,3,d.cell); i++;
+    add(proto===0x28?"LBS RSSI":"RSSI",i,1,b[i]); i++;
+  } else if(proto===0x8A){
+    if(b.length>contentStart+5){d.datetime=parseDate(b,contentStart); add("Date / Time",contentStart,6,d.datetime);}
+  } else if(proto===0x94){
+    let i=contentStart; add("Information type",i,1,hex2(b[i++])); 
+    let end=Math.max(i,crcPos-2); const arr=b.slice(i,end); let text="";
+    for(const x of arr) text += (x>=32&&x<=126)?String.fromCharCode(x):".";
+    add("Data content",i,arr.length,text);
+  } else {
+    const end=Math.max(contentStart,crcPos-2); add("Information content",contentStart,end-contentStart,hex(b.slice(contentStart,end)));
+  }
+  if(serialPos>=0&&serialPos+1<b.length){d.serial=u16(b,serialPos);add("Information serial number",serialPos,2,d.serial);}
+  if(crcPos>=0&&crcPos+1<b.length){add("Error check / CRC",crcPos,2,hex2(supplied));}
+  if(b.length>=2)add("Stop bit",b.length-2,2,hex(b.slice(-2)));
+  return d;
+}
+function extractFrames(all){
+  const frames=[];
+  for(let i=0;i<all.length-3;i++){
+    const a=all[i], z=all[i+1]; if(!((a===0x78&&z===0x78)||(a===0x79&&z===0x79)))continue;
+    const lb=(a===0x79)?2:1; if(i+2+lb>all.length)continue;
+    const len=(lb===2)?((all[i+2]<<8)|all[i+3]):all[i+2];
+    const total=2+lb+len+2;
+    if(i+total<=all.length && all[i+total-2]===0x0D && all[i+total-1]===0x0A){
+      frames.push({offset:i,bytes:all.slice(i,i+total)}); i+=total-1;
+    }
+  }
+  return frames;
+}
+let decoded=[];
+function decodeInput(){
+  const all=bytesFromText(document.getElementById("input").value);
+  const frames=extractFrames(all); decoded=frames.map(x=>({...decodeFrame(x.bytes,x.offset),offset:x.offset}));
+  render();
+}
+function render(){
+  const tb=document.querySelector("#resultTable tbody"); tb.innerHTML="";
+  let gps=0,alarm=0,hb=0,login=0,ok=0,unknown=0;
+  decoded.forEach((d,n)=>{
+    if(d.proto===0x22)gps++; if([0x26,0x27,0x19].includes(d.proto))alarm++; if(d.proto===0x23)hb++; if(d.proto===0x01)login++;
+    if(d.crcState==="VALID")ok++; else if(d.crcState==="N/A")unknown++;
+    const tr=document.createElement("tr");tr.className="clickrow";tr.onclick=()=>showDetails(n);
+    const mapUrl=(d.lat!=="" && d.lon!=="")
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(d.lat+","+d.lon)}`
+      : "";
+    const vals=[n+1,d.protocol,d.length,d.datetime,d.imei,d.lat,d.lon,"__MAP__",d.speed,d.course,d.mcc,d.mnc,d.lac,d.cell,d.acc,d.mode,d.alarm,d.serial,
+      d.crcState==="VALID"?"VALID":d.crcState==="INVALID"?"INVALID":"N/A"];
+    vals.forEach((v,j)=>{
+      const td=document.createElement("td");
+      if(v==="__MAP__"){
+        td.innerHTML=mapUrl ? `<a href="${mapUrl}" target="_blank" rel="noopener">📍 Open Map</a>` : "—";
+      } else {
+        td.textContent=(v==null||v==="")?"—":v;
+      }
+      if(j===18)td.innerHTML=`<span class="badge ${v==="VALID"?"ok":v==="INVALID"?"bad":"warn"}">${v}</span>`;
+      tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  document.getElementById("total").textContent=decoded.length;document.getElementById("gps").textContent=gps;
+  document.getElementById("alarm").textContent=alarm;document.getElementById("heartbeat").textContent=hb;
+  document.getElementById("login").textContent=login;document.getElementById("crcok").textContent=ok;document.getElementById("crcunknown").textContent=unknown;
+  if(decoded.length)showDetails(0);
+}
+function showDetails(n){
+  const d=decoded[n]; let h=`<div class="grid">
+  <div class="kv"><div class="k">Packet</div><div class="v">#${n+1}</div></div>
+  <div class="kv"><div class="k">Protocol</div><div class="v">${d.protocol} (${hex2(d.proto)})</div></div>
+  <div class="kv"><div class="k">Frame offset</div><div class="v">${d.offset} byte</div></div>
+  <div class="kv"><div class="k">CRC</div><div class="v">${d.crcState}${d.calc!==null?" | calculated "+hex2(d.calc):""}</div></div>
+  ${d.lat!=="" && d.lon!=="" ? `<div class="kv"><div class="k">Location</div><div class="v"><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(d.lat+","+d.lon)}" target="_blank" rel="noopener">📍 Open ${d.lat}, ${d.lon} in Google Maps</a></div></div>` : ""}
+  </div><h3 style="font-size:14px;margin:16px 0 7px">Raw packet</h3><pre>${hex(d.raw)}</pre>
+  <h3 style="font-size:14px;margin:16px 0 7px">Protocol fields / byte offsets</h3>
+  <div class="tablewrap"><table class="fieldtable"><thead><tr><th>Field</th><th>Offset</th><th>Size</th><th>Raw bytes</th><th>Decoded value</th></tr></thead><tbody>`;
+  for(const f of d.fields)h+=`<tr><td>${f.name}</td><td>${f.offset}–${f.offset+f.size-1}</td><td>${f.size}</td><td>${f.raw}</td><td>${f.value}</td></tr>`;
+  h+=`</tbody></table></div>`;
+  document.getElementById("details").innerHTML=h;
+}
+function loadSample(){
+ document.getElementById("input").value="78 78 26 22 1A 08 1A 13 32 0D C3 01 D8 B4 B6 08 62 16 E0 5B 15 1B 01 94 31 4F 2E 00 00 D7 01 00 00 05 4C BE E0 02 C3 84 EC 0D 0A";
+ decodeInput();
+}
+function clearAll(){document.getElementById("input").value="";decoded=[];render();document.getElementById("details").textContent="No packet selected."}
+document.getElementById("file").addEventListener("change",e=>{
+ const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{document.getElementById("input").value=r.result;decodeInput()};r.readAsText(f);
+});
+loadSample();
+</script>
+</body>
+</html>
