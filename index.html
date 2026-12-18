@@ -221,7 +221,7 @@ function decodeFrame(b, startIndex=0){
       d.mode=MODES[b[i]]||hex2(b[i]); add("Data upload mode",i,1,d.mode); i++;
       add("GPS real-time/re-upload",i,1,b[i]===0?"Real-time":"Re-upload"); i++;
       // Firmware variants may append a 4-byte mileage counter.
-      if(i+4<=serialPos){const rawMileage=u32(b,i);d.mileage=(rawMileage/1000).toFixed(3)+" km";d.mileageMod16000=rawMileage%16000;add("Mileage (candidate device counter / 1000 km)",i,4,d.mileage);add("Mileage MOD 16000 (raw counter)",i,4,d.mileageMod16000);i+=4;}
+      if(i+4<=serialPos){const rawMileage=u32(b,i);d.mileage=(rawMileage/1000).toFixed(3)+" km";d.mileageMod16000=Math.floor(rawMileage / 1000)%16000;add("Mileage (candidate device counter / 1000 km)",i,4,d.mileage);add("Mileage MOD 16000 (raw counter)",i,4,d.mileageMod16000);i+=4;}
     } else {
       const lbsLen=b[i]; add("LBS length",i,1,lbsLen); i++;
       if(i+8<b.length){
