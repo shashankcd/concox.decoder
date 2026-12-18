@@ -68,7 +68,7 @@ Example:
 <thead><tr>
 <th>#</th><th>Protocol</th><th>Length</th><th>Date / UTC</th><th>Date / IST</th><th>IMEI</th>
 <th>Latitude</th><th>Longitude</th><th>Google Map</th><th>Speed</th><th>Course</th><th>MCC</th><th>MNC</th>
-<th>LAC</th><th>Cell ID</th><th>Mileage</th><th>ACC</th><th>Mode</th><th>Alarm</th><th>Packet info</th><th>Serial</th><th>CRC</th>
+<th>LAC</th><th>Cell ID</th><th>Mileage (/1000)</th><th>Mileage MOD 16000</th><th>ACC</th><th>Mode</th><th>Alarm</th><th>Packet info</th><th>Serial</th><th>CRC</th>
 </tr></thead><tbody></tbody>
 </table></div>
 <div class="small" style="margin-top:8px">Click any row for byte offsets and protocol-field details.</div>
@@ -184,7 +184,7 @@ function decodeFrame(b, startIndex=0){
     crcState=(calc===supplied)?"VALID":"INVALID";
   }
   let d={raw:b,proto,protocol:PROTOCOLS[proto]||("Unknown "+hex2(proto)),length:len,serial:null,crcState,calc,supplied,
-         datetime:"",isttime:"",imei:"",lat:"",lon:"",speed:"",course:"",mcc:"",mnc:"",lac:"",cell:"",mileage:"",acc:"",mode:"",alarm:"",packetInfo:"",fields:[]};
+         datetime:"",isttime:"",imei:"",lat:"",lon:"",speed:"",course:"",mcc:"",mnc:"",lac:"",cell:"",mileage:"",mileageMod16000:"",acc:"",mode:"",alarm:"",packetInfo:"",fields:[]};
   const add=(name,off,size,val,rawv)=>d.fields.push({name,offset:off,size,value:val,raw:rawv||hex(b.slice(off,off+size))});
   add("Start bit",0,2,hex(b.slice(0,2))); add("Packet length",2,lenBytes,len,hex(b.slice(2,2+lenBytes)));
   add("Protocol number",pidx,1,hex2(proto),hex(b.slice(pidx,pidx+1)));
@@ -220,8 +220,8 @@ function decodeFrame(b, startIndex=0){
       d.acc=b[i]===1?"HIGH":"LOW"; add("ACC",i,1,d.acc); i++;
       d.mode=MODES[b[i]]||hex2(b[i]); add("Data upload mode",i,1,d.mode); i++;
       add("GPS real-time/re-upload",i,1,b[i]===0?"Real-time":"Re-upload"); i++;
-      // Firmware variants may append a 4-byte, 0.01 km mileage counter.
-      if(i+4<=serialPos){const rawMileage=u32(b,i);d.mileage=(rawMileage/100).toFixed(2)+" km";add("Mileage (candidate device counter / 100 km)",i,4,d.mileage);i+=4;}
+      // Firmware variants may append a 4-byte mileage counter.
+      if(i+4<=serialPos){const rawMileage=u32(b,i);d.mileage=(rawMileage/1000).toFixed(3)+" km";d.mileageMod16000=rawMileage%16000;add("Mileage (candidate device counter / 1000 km)",i,4,d.mileage);add("Mileage MOD 16000 (raw counter)",i,4,d.mileageMod16000);i+=4;}
     } else {
       const lbsLen=b[i]; add("LBS length",i,1,lbsLen); i++;
       if(i+8<b.length){
@@ -304,7 +304,7 @@ function render(){
     const mapUrl=(d.lat!=="" && d.lon!=="")
       ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(d.lat+","+d.lon)}`
       : "";
-    const vals=[n+1,d.protocol,d.length,d.datetime,d.isttime,d.imei,d.lat,d.lon,"__MAP__",d.speed,d.course,d.mcc,d.mnc,d.lac,d.cell,d.mileage,d.acc,d.mode,d.alarm,d.packetInfo,d.serial,
+    const vals=[n+1,d.protocol,d.length,d.datetime,d.isttime,d.imei,d.lat,d.lon,"__MAP__",d.speed,d.course,d.mcc,d.mnc,d.lac,d.cell,d.mileage,d.mileageMod16000,d.acc,d.mode,d.alarm,d.packetInfo,d.serial,
       d.crcState==="VALID"?"VALID":d.crcState==="INVALID"?"INVALID":"N/A"];
     vals.forEach((v,j)=>{
       const td=document.createElement("td");
@@ -313,7 +313,7 @@ function render(){
       } else {
         td.textContent=(v==null||v==="")?"—":v;
       }
-      if(j===21)td.innerHTML=`<span class="badge ${v==="VALID"?"ok":v==="INVALID"?"bad":"warn"}">${v}</span>`;
+      if(j===22)td.innerHTML=`<span class="badge ${v==="VALID"?"ok":v==="INVALID"?"bad":"warn"}">${v}</span>`;
       tr.appendChild(td);
     });
     tb.appendChild(tr);
@@ -326,7 +326,7 @@ function render(){
 function exportExcel(){
   if(!decoded.length){alert("Decode packets before exporting.");return;}
   const headers=[...document.querySelectorAll("#resultTable thead th")].map(x=>x.textContent.trim());
-  const rows=decoded.map((d,n)=>[n+1,d.protocol,d.length,d.datetime,d.isttime,d.imei,d.lat,d.lon,d.lat&&d.lon?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(d.lat+","+d.lon)}`:"",d.speed,d.course,d.mcc,d.mnc,d.lac,d.cell,d.mileage,d.acc,d.mode,d.alarm,d.packetInfo,d.serial,d.crcState]);
+  const rows=decoded.map((d,n)=>[n+1,d.protocol,d.length,d.datetime,d.isttime,d.imei,d.lat,d.lon,d.lat&&d.lon?`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(d.lat+","+d.lon)}`:"",d.speed,d.course,d.mcc,d.mnc,d.lac,d.cell,d.mileage,d.mileageMod16000,d.acc,d.mode,d.alarm,d.packetInfo,d.serial,d.crcState]);
   const esc=v=>`"${String(v??"").replace(/"/g,'""')}"`;
   const csv="\uFEFF"+[headers,...rows].map(row=>row.map(esc).join(",")).join("\r\n");
   const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"}),url=URL.createObjectURL(blob),a=document.createElement("a");
